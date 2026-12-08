@@ -8,7 +8,8 @@ def dp_capacity(items, W):
     for w, v in items:
         if w > W:
             continue
-        dp[w:] = [b + v if b + v > a else a for a, b in zip(dp[w:], dp)]
+        # Walrus: b + v is computed once per cell, not twice.
+        dp[w:] = [x if (x := b + v) > a else a for a, b in zip(dp[w:], dp)]
     return dp[W]
 
 
@@ -19,33 +20,72 @@ def dp_value(items, W, total_v):
     for w, v in items:
         if v == 0:
             continue
-        dp[v:] = [b + w if b + w < a else a for a, b in zip(dp[v:], dp)]
+        # Walrus: b + w is computed once per cell, not twice.
+        dp[v:] = [x if (x := b + w) < a else a for a, b in zip(dp[v:], dp)]
     for val in range(total_v, 0, -1):
         if dp[val] <= W:
             return val
     return 0
 
 
-def _subsets_pruned(items, W):
-    subs = [(0, 0)]
-    for wi, vi in items:
-        subs += [(w + wi, v + vi) for w, v in subs if w + wi <= W]
-    subs.sort()
-    pruned_w = []
-    pruned_v = []
+def _merge_frontier(fw, fv, nw, nv):
+    """Merge two weight-sorted nondominated frontiers and prune dominated
+    pairs, returning the combined frontier (weights ascending, values
+    strictly increasing)."""
+    merged_w = []
+    merged_v = []
+    i = j = 0
+    lf, ln = len(fw), len(nw)
+    while i < lf and j < ln:
+        if fw[i] < nw[j]:
+            merged_w.append(fw[i]); merged_v.append(fv[i]); i += 1
+        elif nw[j] < fw[i]:
+            merged_w.append(nw[j]); merged_v.append(nv[j]); j += 1
+        else:
+            merged_w.append(fw[i])
+            merged_v.append(fv[i] if fv[i] >= nv[j] else nv[j])
+            i += 1; j += 1
+    merged_w += fw[i:]
+    merged_v += fv[i:]
+    merged_w += nw[j:]
+    merged_v += nv[j:]
+    out_w = []
+    out_v = []
     best = -1
-    for w, v in subs:
+    for w, v in zip(merged_w, merged_v):
         if v > best:
             best = v
-            pruned_w.append(w)
-            pruned_v.append(v)
-    return pruned_w, pruned_v
+            out_w.append(w); out_v.append(v)
+    return out_w, out_v
+
+
+def _frontier_subsets(items, W):
+    """Nondominated (weight, value) frontier of the subsets of items.
+
+    Only the frontier is kept while enumerating: a dominated subset can
+    never lead to a better completion than the subset dominating it (the
+    same remaining items can be added to both), so extending just the
+    frontier yields the same final frontier as enumerating all 2^k
+    subsets and pruning at the end -- with far less memory and no sort
+    when the frontier stays small.
+    """
+    fw = [0]
+    fv = [0]
+    for wi, vi in items:
+        nw = []
+        nv = []
+        for w, v in zip(fw, fv):
+            if w + wi <= W:
+                nw.append(w + wi)
+                nv.append(v + vi)
+        fw, fv = _merge_frontier(fw, fv, nw, nv)
+    return fw, fv
 
 
 def meet_in_middle(items, W):
     half = len(items) // 2
-    aw, av = _subsets_pruned(items[:half], W)
-    bw, bv = _subsets_pruned(items[half:], W)
+    aw, av = _frontier_subsets(items[:half], W)
+    bw, bv = _frontier_subsets(items[half:], W)
     # iterate over the smaller frontier, binary-search the other
     if len(aw) > len(bw):
         aw, av, bw, bv = bw, bv, aw, av
@@ -63,7 +103,8 @@ def meet_in_middle(items, W):
 
 def pareto(items, W):
     # Sparse DP: frontier of nondominated (weight, value) pairs,
-    # weights ascending, values strictly increasing.
+    # weights ascending, values strictly increasing. Shares the
+    # merge/prune step with the meet-in-the-middle frontier builder.
     fw = [0]
     fv = [0]
     for wi, vi in items:
@@ -73,32 +114,7 @@ def pareto(items, W):
             if w + wi <= W:
                 nw.append(w + wi)
                 nv.append(v + vi)
-        # merge fw/fv with nw/nv (both sorted by weight), keep max value per weight
-        merged_w = []
-        merged_v = []
-        i = j = 0
-        lf, ln = len(fw), len(nw)
-        while i < lf and j < ln:
-            if fw[i] < nw[j]:
-                merged_w.append(fw[i]); merged_v.append(fv[i]); i += 1
-            elif nw[j] < fw[i]:
-                merged_w.append(nw[j]); merged_v.append(nv[j]); j += 1
-            else:
-                merged_w.append(fw[i])
-                merged_v.append(fv[i] if fv[i] >= nv[j] else nv[j])
-                i += 1; j += 1
-        while i < lf:
-            merged_w.append(fw[i]); merged_v.append(fv[i]); i += 1
-        while j < ln:
-            merged_w.append(nw[j]); merged_v.append(nv[j]); j += 1
-        # prune dominated: keep only strictly increasing values
-        fw = []
-        fv = []
-        best = -1
-        for w, v in zip(merged_w, merged_v):
-            if v > best:
-                best = v
-                fw.append(w); fv.append(v)
+        fw, fv = _merge_frontier(fw, fv, nw, nv)
     return fv[-1]
 
 
